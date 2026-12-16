@@ -65,7 +65,7 @@ jobs:
       - name: Download review payload
         # Consumed by refresh_ci_gate.py as a validated data file (see the
         # workflow header); never exported into the environment.
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           run-id: ${{ github.event.workflow_run.id }}
           name: ci-gate-refresh-${{ github.event.workflow_run.id }}
