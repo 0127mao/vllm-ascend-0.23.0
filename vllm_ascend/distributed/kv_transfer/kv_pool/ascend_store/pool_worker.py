@@ -29,7 +29,7 @@ from vllm.v1.kv_cache_interface import (
 )
 from vllm.v1.worker.mamba_utils import get_mamba_groups
 
-from vllm_ascend.ascend_config import KVPPConfig
+from vllm_ascend.ascend_config import KVPPConfig, MooncakeGetConfig
 from vllm_ascend.core.kv_cache_compat import (
     UniformTypeKVCacheSpecs,
     get_group_layout,
@@ -449,6 +449,13 @@ class BaseKVPoolWorker(ABC):
         self.token_database.cache_coordinator = self.cache_coordinator
 
     def _init_backend(self, parallel_config, extra_config) -> None:
+        get_config = MooncakeGetConfig.from_vllm_config(self.vllm_config)
+        backend_kwargs = {}
+        if get_config.strategy != "original":
+            if self.backend.lower() != "mooncake" or self.use_layerwise:
+                raise ValueError("mooncake_get_config requires the Mooncake backend with whole-block transfers")
+            backend_kwargs["get_config"] = get_config
+
         backend = backend_map.get(self.backend.lower())
         assert backend is not None
         backend_path = backend.get("path")
@@ -457,7 +464,6 @@ class BaseKVPoolWorker(ABC):
         backend_module = importlib.import_module(backend_path)
         real_backend = getattr(backend_module, backend_name)
 
-        backend_kwargs = {}
         # Backends still decide whether their transport supports lazy initialization.
         is_a5 = is_950()
         hdk_version = None if is_a5 else _get_hdk_version()

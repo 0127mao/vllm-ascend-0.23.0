@@ -15,7 +15,7 @@ from vllm.config import ParallelConfig
 from vllm.logger import logger
 from vllm.utils.network_utils import get_ip
 
-from vllm_ascend.ascend_config import get_ascend_config
+from vllm_ascend.ascend_config import MooncakeGetConfig, get_ascend_config
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import mooncake_layerwise
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
     QOS_VALUE_MAX,
@@ -28,6 +28,10 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base impor
     set_scheduler_device,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.layerwise_keys import LayerwiseKeyBuilder
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.mooncake_get_policy import (
+    MooncakeGetPolicy,
+    create_mooncake_get_policy,
+)
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.buffer import (
     BufferDescriptor,
     MemoryLocation,
@@ -318,6 +322,7 @@ def _inject_store_qos(extra_config: dict[str, Any] | None) -> None:
 
 
 class MooncakeBackend(Backend):
+    _get_policy: MooncakeGetPolicy | None = None
     layerwise_data_plane: str | None = "block_key"
     LAYERWISE_SEND_FENCE_BACKLOG = 8
 
@@ -428,8 +433,12 @@ class MooncakeBackend(Backend):
         lazy_init: bool = False,
         contribute_memory: bool = True,
         extra_config: dict[str, Any] | None = None,
+        *,
+        get_config: MooncakeGetConfig | None = None,
     ):
         self.parallel_config = parallel_config
+        if get_config is not None:
+            self._get_policy = create_mooncake_get_policy(get_config)
         self.config = MooncakeStoreConfig.load_from_env()
         if self.config.protocol != "ascend":
             raise NotImplementedError(f"MooncakeBackend does not support protocol {self.config.protocol!r}.")
@@ -888,8 +897,11 @@ class MooncakeBackend(Backend):
         )
         try:
             _emit_whole_key_debug_event("get", len(keys))
-            res = self.store.batch_get_into_multi_buffers(keys, addrs, sizes)
-            res_list = list(res)
+            read = self.store.batch_get_into_multi_buffers
+            if self._get_policy is None:
+                res_list = list(read(keys, addrs, sizes))
+            else:
+                res_list = self._get_policy(read, keys, addrs, sizes)
             failed_codes = [int(value) for value in res_list if value < 0]
             failed_count = len(failed_codes)
             error_codes = sorted(set(failed_codes))

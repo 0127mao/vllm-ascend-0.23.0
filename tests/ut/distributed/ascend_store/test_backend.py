@@ -21,11 +21,13 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
 
 import tests.ut.distributed.ascend_store._mock_deps  # noqa: F401, E402
+from vllm_ascend.ascend_config import MooncakeGetConfig
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import (
     backend_map,
     get_backend_class,
@@ -57,6 +59,10 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.mooncake_b
     _resolve_ssd_prefetch,
     _ssd_setup_kwargs,
     _validate_store_qos,
+)
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.mooncake_get_policy import (
+    BoundedMooncakeGet,
+    create_mooncake_get_policy,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.yuanrong_backend import (
     YuanrongConfig,
@@ -1118,6 +1124,64 @@ class TestMooncakeBackendMethods(unittest.TestCase):
                     if operation == "put":
                         expected = [True] if result == [0] else [False] if result == [-1] else False
                         self.assertEqual(transfer_result, expected)
+
+    def test_get_policy_preserves_buffer_mapping_and_partial_errors(self):
+        keys = ["a", "missing", "b"]
+        addrs = [[100], [200], [300, 400]]
+        sizes = [[10], [20], [30, 40]]
+        for strategy, slices in (("original", [slice(0, 3)]), ("bounded", [slice(0, 2), slice(2, 3)])):
+            with self.subTest(strategy=strategy):
+                backend = self._make_backend()
+                config = MooncakeGetConfig.from_vllm_config(
+                    SimpleNamespace(
+                        additional_config={"mooncake_get_config": {"strategy": strategy, "max_inflight_gets": 2}}
+                    )
+                )
+                backend._get_policy = create_mooncake_get_policy(config)
+                read = backend.store.batch_get_into_multi_buffers
+                read.side_effect = lambda batch, *_: [-800 if key == "missing" else 10 for key in batch]
+
+                self.assertEqual(backend.get(keys, addrs, sizes), [0, -800, 0])
+                self.assertEqual(read.call_args_list, [call(keys[s], addrs[s], sizes[s]) for s in slices])
+
+    def test_bounded_get_releases_slot_after_failed_read(self):
+        backend = self._make_backend()
+        policy = create_mooncake_get_policy(MooncakeGetConfig(strategy="bounded"))
+        assert isinstance(policy, BoundedMooncakeGet)
+        backend._get_policy = policy
+        first_entered = threading.Event()
+        second_waiting = threading.Event()
+        finish_first = threading.Event()
+
+        def read(keys, _addrs, _sizes):
+            if keys == ["a"]:
+                first_entered.set()
+                if not finish_first.wait(timeout=3):
+                    raise AssertionError("Timed out waiting to finish the first read")
+                raise RuntimeError("Store read failed")
+            return [10]
+
+        def wait_for_slot():
+            second_waiting.set()
+            if not original_wait(timeout=3):
+                raise TimeoutError("The first read did not release its slot")
+
+        backend.store.batch_get_into_multi_buffers.side_effect = read
+        original_wait = policy._slots.wait
+        with (
+            patch.object(policy._slots, "wait", side_effect=wait_for_slot),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            first = executor.submit(backend.get, ["a"], [[100]], [[10]])
+            try:
+                self.assertTrue(first_entered.wait(timeout=3))
+                second = executor.submit(backend.get, ["b"], [[200]], [[10]])
+                self.assertTrue(second_waiting.wait(timeout=3))
+                self.assertFalse(second.done())
+            finally:
+                finish_first.set()
+            self.assertIsNone(first.result(timeout=3))
+            self.assertEqual(second.result(timeout=3), [0])
 
     def test_register_buffer(self):
         b = self._make_backend()

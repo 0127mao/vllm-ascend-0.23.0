@@ -548,6 +548,30 @@ Only worker clients own local SSD storage. Each worker uses `ssd_offload_path/ra
 
 If startup reports `storage_path already held by another live client`, another client holds the local directory lock. This message comes from Mooncake's client-side bucket backend. Check the Mooncake package and native libraries loaded by vLLM and the live clients using the reported directory; the `mooncake_master` version alone does not identify the client's locking implementation. The `Mooncake SSD offload enabled` log reports the actual worker subdirectory. See the [Mooncake SSD ownership contract](https://kvcache-ai.github.io/Mooncake/design/store/ssd-offload.html#bucketstoragebackend-default).
 
+##### Mooncake Store read concurrency
+
+For whole-block KV pooling with `AscendStoreConnector` and the `mooncake`
+backend, add this option to the command that starts the vLLM process reading
+KV data into the NPU. Merge it with any existing `--additional-config` fields.
+
+```bash
+--additional-config '{"mooncake_get_config":{"strategy":"bounded","max_inflight_gets":1}}'
+```
+
+Each worker splits a Store read into batches of at most `max_inflight_gets`
+keys and reserves one slot per key until the synchronous Store call returns.
+Concurrent reads through that worker's Store client share the same slots.
+Mooncake selects the replica inside the call, so the limit covers both SSD and
+memory replicas and is shared across the worker's storage endpoints. Each DP
+worker has its own limit. An HBM prefix hit does not need a Store read for the
+already-resident blocks.
+
+Use `"strategy":"original"` or omit the configuration to retain native batch
+reads. If testing SSD restores, set `enable_ssd_prefetch=false` in
+`mooncake.json` so lookup-triggered promotion does not move data into the
+memory tier ahead of the measured read. The limit applies to reads into the NPU
+and does not control background SSD-to-DRAM promotion.
+
 SSD disk usage control environment variables:
 
 ```shell

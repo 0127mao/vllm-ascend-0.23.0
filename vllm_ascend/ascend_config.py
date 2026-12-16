@@ -115,6 +115,21 @@ def validate_additional_config_bool(value: Any, path: str) -> bool:
 
 
 @config(config=ConfigDict(frozen=True))
+class MooncakeGetConfig:
+    """Concurrency policy for AscendStore reads from Mooncake Store."""
+
+    strategy: Literal["original", "bounded"] = "original"
+    max_inflight_gets: int = Field(default=1, ge=1, strict=True)
+
+    @classmethod
+    def from_vllm_config(cls, vllm_config: VllmConfig) -> MooncakeGetConfig:
+        additional = getattr(vllm_config, "additional_config", None)
+        if additional is None or "mooncake_get_config" not in additional:
+            return cls()
+        return TypeAdapter(cls).validate_python(additional["mooncake_get_config"])
+
+
+@config(config=ConfigDict(frozen=True))
 class KVPPConfig:
     """Configuration for KV layer parallelism on Ascend."""
 
@@ -901,6 +916,7 @@ class AscendConfig:
     eplb_config: EplbConfig = dataclasses.field(default_factory=EplbConfig)
     rejection_sampler_config: RejectionSamplerConfig = dataclasses.field(default_factory=RejectionSamplerConfig)
     rl_config: RlConfig = dataclasses.field(default_factory=RlConfig)
+    mooncake_get_config: MooncakeGetConfig = dataclasses.field(default_factory=MooncakeGetConfig)
     quantized_all_reduce_config: QuantizedAllReduceConfig = dataclasses.field(default_factory=QuantizedAllReduceConfig)
 
     # ---- sub-configs declared later in this module ----

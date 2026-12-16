@@ -5573,17 +5573,21 @@ class TestLazyInitGate(unittest.TestCase):
         role="kv_producer",
         a5=False,
         version="25.5.1",
+        additional_config=None,
+        use_layerwise=False,
     ) -> MagicMock:
         from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.pool_worker import KVPoolWorker
 
         worker = KVPoolWorker.__new__(KVPoolWorker)
         worker.backend = "mooncake"
+        worker.use_layerwise = use_layerwise
         worker.kv_role = role
         worker.use_compress = use_compress
         worker.use_sparse = use_sparse
         worker.hf_config = SimpleNamespace(architectures=architectures)
         worker.vllm_config = SimpleNamespace(
             cache_config=SimpleNamespace(cache_dtype=cache_dtype),
+            additional_config=additional_config,
         )
         backend_cls = MagicMock()
         fake_module = SimpleNamespace(Backend=backend_cls)
@@ -5602,6 +5606,22 @@ class TestLazyInitGate(unittest.TestCase):
         else:
             driver.assert_called_once()
         return backend_cls
+
+    def test_mooncake_get_config_reaches_whole_block_backend(self):
+        additional_config = {"mooncake_get_config": {"strategy": "bounded", "max_inflight_gets": 2}}
+        backend = self._run_init_backend(False, False, "auto", a5=True, additional_config=additional_config)
+        get_config = backend.call_args.kwargs["get_config"]
+        self.assertEqual((get_config.strategy, get_config.max_inflight_gets), ("bounded", 2))
+
+        with self.assertRaisesRegex(ValueError, "whole-block transfers"):
+            self._run_init_backend(
+                False, False, "auto", a5=True, additional_config=additional_config, use_layerwise=True
+            )
+
+        for invalid_limit in (0, True, "2"):
+            with self.subTest(invalid_limit=invalid_limit), self.assertRaisesRegex(ValueError, "max_inflight_gets"):
+                additional_config["mooncake_get_config"]["max_inflight_gets"] = invalid_limit
+                self._run_init_backend(False, False, "auto", a5=True, additional_config=additional_config)
 
     def test_old_hdk_rejects_decode_pool_even_for_dense_models(self):
         for version in ("26.0.rc2", "26.0.9", "26.1.rc1"):
