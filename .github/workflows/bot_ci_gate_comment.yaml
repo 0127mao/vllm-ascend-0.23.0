@@ -75,7 +75,7 @@ jobs:
         # Tolerate the miss here so the step below can skip gracefully; a
         # hard failure here turned every such no-op into a red bot run.
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           run-id: ${{ github.event.workflow_run.id }}
           name: ci-gate-result-${{ github.event.workflow_run.id }}
@@ -85,7 +85,7 @@ jobs:
       - name: Download gate details artifact
         # May not exist on runs older than the artifact's introduction; the
         # comment simply omits those sections then.
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           run-id: ${{ github.event.workflow_run.id }}
           name: codeowner-details-${{ github.event.workflow_run.id }}
